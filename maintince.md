@@ -136,12 +136,12 @@ Main tables:
 
 ## MCP Server
 
-AI clients (Claude, ChatGPT, any MCP client) connect to `https://<domain>/api/mcp` and act on the signed-in user's tasks. Settings → "AI integration (MCP)" shows the URL, a live status and setup steps (`frontend/components/McpServerInfo.tsx`, `frontend/lib/mcp.ts`).
+AI clients (Claude, ChatGPT, any MCP client) connect to `https://<backend-domain>/api/mcp` (production: `https://to-do-map-backend.vercel.app/api/mcp`, the URL the Settings card shows) and act on the signed-in user's tasks. Settings → "AI integration (MCP)" shows the URL, a live status and setup steps (`frontend/components/McpServerInfo.tsx`, `frontend/lib/mcp.ts`).
 
 ### Architecture
 
 ```text
-MCP client ──POST /api/mcp (Bearer token)──► Vercel ──► FastAPI (backend service)
+MCP client ──POST /api/mcp (Bearer token)──► Vercel (backend project) ──► FastAPI
    │                                                     ├─ mcp_server/http.py   auth + one stateless MCP request
    │                                                     ├─ mcp_server/tools.py  tools → existing routers (single source of truth)
    │                                                     └─ mcp_server/auth.py   Clerk token verification
@@ -155,20 +155,20 @@ MCP client ──POST /api/mcp (Bearer token)──► Vercel ──► FastAPI 
 
 ### Auth flow
 
-1. Client calls `/api/mcp` without token → `401` with `WWW-Authenticate: Bearer resource_metadata="https://<domain>/.well-known/oauth-protected-resource/api/mcp", scope="profile email"`.
+1. Client calls `/api/mcp` without token → `401` with `WWW-Authenticate: Bearer resource_metadata="https://<backend-domain>/.well-known/oauth-protected-resource/api/mcp", scope="profile email"`.
 2. Client reads that document (RFC 9728): `authorization_servers = [<Clerk issuer>]`.
 3. Client reads Clerk's authorization-server metadata, registers itself (dynamic client registration), runs authorization code + PKCE, the user signs in and consents.
 4. Client calls `/api/mcp` with the access token. `mcp_server/auth.py` accepts:
    - **JWT access tokens** (`typ: at+jwt`), verified with the same JWKS as the web app, issuer pinned. Web-app *session* tokens (`typ: JWT`) are rejected.
    - **Opaque access tokens**, verified via Clerk Backend API `POST /oauth_applications/access_tokens/verify` (needs `CLERK_SECRET_KEY`), cached 60 s per instance.
-   - **Audience**: an `aud` claim must equal the public resource URL (`https://<domain>/api/mcp`). Tokens without `aud` are accepted unless `MCP_REQUIRE_AUDIENCE=true`.
+   - **Audience**: an `aud` claim must equal the public resource URL (`https://<backend-domain>/api/mcp`). Tokens without `aud` are accepted unless `MCP_REQUIRE_AUDIENCE=true`.
 5. The token's `sub` (Clerk user id) is the `user_id` for every tool.
 
 `scopes_supported` is `profile email` on purpose (found while debugging the first MCP version in June 2026): Clerk rejected `openid` for dynamically registered clients, and an empty list makes clients fall back to Clerk's list (which contains `openid`) → `invalid_scope`.
 
-**Clerk proxy exclusion (important).** `frontend/proxy.ts` runs in front of every request, including `/api/*`. Without a session cookie `auth.protect()` answers `/api/*` with a 404, and the middleware also parses any `Authorization: Bearer` header itself and fails with HTTP 500 on tokens it does not understand. MCP clients send no cookie, only an OAuth token. Therefore `/api/mcp` and `/.well-known/oauth-*` are excluded in `config.matcher` of `proxy.ts` (the backend validates the token and answers 401 itself). If you change the matcher, re-check with `curl -i -X POST https://<domain>/api/mcp`: the answer must be a JSON `401` with `www-authenticate`, never an HTML 404/500. `lib/public-routes.ts` is a second line of defence.
+**Clerk proxy exclusion (only matters on the frontend domain).** The MCP URL points at the backend project, which Clerk's proxy never sees. Should MCP ever be served through the frontend domain (`www.to-do-map.date`), note that `frontend/proxy.ts` runs in front of every request there, including `/api/*`. Without a session cookie `auth.protect()` answers `/api/*` with a 404, and the middleware also parses any `Authorization: Bearer` header itself and fails with HTTP 500 on tokens it does not understand. MCP clients send no cookie, only an OAuth token. Therefore `/api/mcp` and `/.well-known/oauth-*` are excluded in `config.matcher` of `proxy.ts` (the backend validates the token and answers 401 itself). If you change the matcher, re-check with `curl -i -X POST https://<frontend-domain>/api/mcp` after adding the rewrite: the answer must be a JSON `401` with `www-authenticate`, never an HTML 404/500. `lib/public-routes.ts` is a second line of defence.
 
-`/.well-known/oauth-authorization-server` relays Clerk's metadata (cached 1 h) for older clients that look for it on the MCP origin. `vercel.json` routes both `/.well-known/oauth-*` paths to the backend; everything else under `/.well-known` stays with the frontend.
+`/.well-known/oauth-authorization-server` relays Clerk's metadata (cached 1 h) for older clients that look for it on the MCP origin. **Which domain?** The web app talks to the backend project directly (`NEXT_PUBLIC_API_URL` = `https://to-do-map-backend.vercel.app/api`, seen in the runtime logs). The custom domain `www.to-do-map.date` does **not** forward `/api/*` or `/.well-known/*` to the backend (verified 2026-12-14: Next.js answers 404, the rewrites of the root `vercel.json` have no effect there). The MCP URL is therefore the backend project's domain. To serve MCP under the custom domain you would add rewrites for `/api/mcp` and `/.well-known/oauth-*` to the frontend project (`next.config.ts`) and set `MCP_PUBLIC_URL` on the backend.
 
 ### Tools
 
@@ -192,8 +192,8 @@ Not exposed on purpose: account deletion, permanent trash deletion, the legacy `
 1. Clerk Dashboard → **OAuth applications → Settings**: enable **Dynamic client registration**. Keep the consent screen on.
 2. Clerk access-token format: **JWT** is recommended (verified locally, no extra secret). For opaque tokens set `CLERK_SECRET_KEY` on the backend service.
 3. Optional hardening: enable **Include audience** in Clerk, deploy, then set `MCP_REQUIRE_AUDIENCE=true`.
-4. Optional: `MCP_PUBLIC_URL=https://<production-domain>` on the backend if the URL derived from `X-Forwarded-Host` is not the public one (e.g. several domains).
-5. Verify: `curl -i -X POST https://<domain>/api/mcp` → `401` with `resource_metadata`; `curl https://<domain>/.well-known/oauth-protected-resource/api/mcp` → JSON; then add the connector in Claude.
+4. Optional: `MCP_PUBLIC_URL=https://<backend-domain>` on the backend if the URL derived from `X-Forwarded-Host` is not the public one (e.g. several domains).
+5. Verify: `curl -i -X POST https://<backend-domain>/api/mcp` → `401` with `resource_metadata`; `curl https://<backend-domain>/.well-known/oauth-authorization-server` must contain a `registration_endpoint` (otherwise dynamic client registration is still off in Clerk); then add the connector in Claude.
 
 ### Local test
 
@@ -231,4 +231,4 @@ npm test
 4. Do not set `NEXT_PUBLIC_API_URL` in Vercel unless a non-default API path is intentionally required.
 5. Deploy without a `crons` configuration.
 6. Verify `/api/health`, sign-in, task CRUD, trash restore/delete, rollover, export, settings, and account deletion.
-7. MCP: Clerk dynamic client registration enabled (see "MCP Server → Setup"), `POST /api/mcp` without token returns `401`, `/.well-known/oauth-protected-resource/api/mcp` returns JSON, Settings shows "MCP server online".
+7. MCP: Clerk dynamic client registration enabled (see "MCP Server → Setup"), `POST https://<backend-domain>/api/mcp` without token returns `401`, `/.well-known/oauth-authorization-server` has a `registration_endpoint`, Settings shows "MCP server online".

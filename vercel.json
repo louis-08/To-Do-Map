@@ -17,18 +17,6 @@
       }
     },
     {
-      "source": "/.well-known/oauth-protected-resource(.*)",
-      "destination": {
-        "service": "backend"
-      }
-    },
-    {
-      "source": "/.well-known/oauth-authorization-server(.*)",
-      "destination": {
-        "service": "backend"
-      }
-    },
-    {
       "source": "/(.*)",
       "destination": {
         "service": "frontend"
