@@ -166,6 +166,8 @@ MCP client ──POST /api/mcp (Bearer token)──► Vercel ──► FastAPI 
 
 `scopes_supported` is `profile email` on purpose (found while debugging the first MCP version in June 2026): Clerk rejected `openid` for dynamically registered clients, and an empty list makes clients fall back to Clerk's list (which contains `openid`) → `invalid_scope`.
 
+**Clerk proxy exclusion (important).** `frontend/proxy.ts` runs in front of every request, including `/api/*`. Without a session cookie `auth.protect()` answers `/api/*` with a 404, and the middleware also parses any `Authorization: Bearer` header itself and fails with HTTP 500 on tokens it does not understand. MCP clients send no cookie, only an OAuth token. Therefore `/api/mcp` and `/.well-known/oauth-*` are excluded in `config.matcher` of `proxy.ts` (the backend validates the token and answers 401 itself). If you change the matcher, re-check with `curl -i -X POST https://<domain>/api/mcp`: the answer must be a JSON `401` with `www-authenticate`, never an HTML 404/500. `lib/public-routes.ts` is a second line of defence.
+
 `/.well-known/oauth-authorization-server` relays Clerk's metadata (cached 1 h) for older clients that look for it on the MCP origin. `vercel.json` routes both `/.well-known/oauth-*` paths to the backend; everything else under `/.well-known` stays with the frontend.
 
 ### Tools
