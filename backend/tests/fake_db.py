@@ -98,6 +98,22 @@ class Query:
         self.filters.append(lambda r: r.get(k) is not None and r.get(k) < v)
         return self
 
+    def ilike(self, k, pattern):
+        # SQL ILIKE with backslash escapes: % = any run, _ = one char.
+        import re
+        out, i = "", 0
+        while i < len(pattern):
+            ch = pattern[i]
+            if ch == "\\" and i + 1 < len(pattern):
+                out += re.escape(pattern[i + 1])
+                i += 2
+                continue
+            out += ".*" if ch == "%" else "." if ch == "_" else re.escape(ch)
+            i += 1
+        rx = re.compile(f"^{out}$", re.IGNORECASE | re.DOTALL)
+        self.filters.append(lambda r: isinstance(r.get(k), str) and rx.match(r[k]) is not None)
+        return self
+
     def in_(self, k, values):
         vals = set(values)
         self.filters.append(lambda r: r.get(k) in vals)

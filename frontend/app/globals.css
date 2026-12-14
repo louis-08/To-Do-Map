@@ -647,3 +647,16 @@ body {
 .tm-prio-opt.is-sel { background: var(--canvas); border-color: var(--ink); }
 .tm-prio-opt.is-medium.is-sel { background: #fdefce; border-color: #e0a008; }
 .tm-prio-opt.is-high.is-sel { background: #fde7e4; border-color: #e5604d; }
+
+/* AI integration (MCP) card in settings */
+.mcp-status { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.mcp-dot { width: 9px; height: 9px; border-radius: 999px; flex: 0 0 auto; background: var(--muted); }
+.mcp-dot.online { background: var(--check); }
+.mcp-dot.offline { background: #c0392b; }
+.mcp-url-row { display: flex; align-items: center; gap: 8px; }
+.mcp-url { flex: 1; min-width: 0; overflow-x: auto; white-space: nowrap; font-size: 12.5px; padding: 8px 12px; border-radius: 10px; background: var(--past-bg); border: 1px solid var(--line-strong); }
+.mcp-clients { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.mcp-client { border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden; background: #fff; }
+.mcp-client-head { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; background: transparent; border: none; font-family: inherit; font-size: 13.5px; font-weight: 600; color: var(--ink); cursor: pointer; text-align: left; }
+.mcp-client-toggle { color: var(--muted); font-size: 18px; line-height: 1; }
+.mcp-steps { list-style: none; margin: 0; padding: 0 14px 12px; display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; color: var(--ink-soft); }

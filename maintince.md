@@ -7,7 +7,8 @@ This project is To-Do Map, a calendar-based personal task manager PWA.
 - App hosting: Vercel Services, with the frontend and FastAPI backend in one project.
 - Database: Supabase.
 - Authentication: Clerk.
-- Notifications, reminders, and MCP are not part of the deployed app.
+- AI integration: MCP server inside the FastAPI backend at `/api/mcp` (see "MCP Server" below). Clerk is its OAuth authorization server.
+- Notifications and reminders are not part of the deployed app.
 
 ## Project Structure
 
@@ -66,6 +67,7 @@ Important files:
 - `backend/routers/export.py` exports a Markdown backup.
 - `backend/routers/settings.py` stores per-user settings.
 - `backend/routers/projects.py` handles project CRUD, ordering and soft delete.
+- `backend/mcp_server/` is the MCP server for AI clients (see "MCP Server").
 - `backend/recurrence.py` is the pure schedule arithmetic for recurring tasks (unit tested in `backend/tests/test_recurrence.py`).
 
 Common commands:
@@ -82,6 +84,7 @@ Backend environment variables:
 - `SUPABASE_SERVICE_ROLE_KEY`
 - `CLERK_JWKS_URL`
 - `ALLOWED_ORIGINS` for local cross-origin development, normally `http://localhost:3000`.
+- MCP (all optional): `MCP_PUBLIC_URL`, `CLERK_SECRET_KEY`, `MCP_REQUIRE_AUDIENCE`, `MCP_SCOPES`, `CLERK_API_URL`. See "MCP Server".
 
 ## Database
 
@@ -131,9 +134,78 @@ Main tables:
 - Trash keeps the rule; Markdown export adds `(Repeats: every 2 weeks, until 2027-01-01)`.
 - "today" in the spawn logic is the server date (UTC), same as rollover.
 
+## MCP Server
+
+AI clients (Claude, ChatGPT, any MCP client) connect to `https://<domain>/api/mcp` and act on the signed-in user's tasks. Settings → "AI integration (MCP)" shows the URL, a live status and setup steps (`frontend/components/McpServerInfo.tsx`, `frontend/lib/mcp.ts`).
+
+### Architecture
+
+```text
+MCP client ──POST /api/mcp (Bearer token)──► Vercel ──► FastAPI (backend service)
+   │                                                     ├─ mcp_server/http.py   auth + one stateless MCP request
+   │                                                     ├─ mcp_server/tools.py  tools → existing routers (single source of truth)
+   │                                                     └─ mcp_server/auth.py   Clerk token verification
+   └─ OAuth 2.1 (DCR, PKCE, consent) ──► Clerk (authorization server)
+```
+
+- **Serverless-safe.** Every request builds its own stateless `StreamableHTTPSessionManager` (JSON responses, no `Mcp-Session-Id`, no SSE). Nothing depends on the ASGI lifespan or on state in memory, so cold starts and multiple instances behave identically. Verified with `uvicorn --lifespan off`.
+- `GET` and `DELETE /api/mcp` answer `405` (allowed by the MCP spec). A `GET` would otherwise open an SSE stream that never ends and pin the function until its timeout.
+- Protocol versions: handshake era (2024-11-05 … 2025-11-25, `initialize`) and the stateless 2026-07-28 protocol. SDK: `mcp==2.3.0` (pinned; `http.py` uses `MCPServer._lowlevel_server`, re-check on upgrade).
+- Errors of the routers (`HTTPException`) become MCP tool errors (`isError: true`) with the router's message.
+
+### Auth flow
+
+1. Client calls `/api/mcp` without token → `401` with `WWW-Authenticate: Bearer resource_metadata="https://<domain>/.well-known/oauth-protected-resource/api/mcp", scope="profile email"`.
+2. Client reads that document (RFC 9728): `authorization_servers = [<Clerk issuer>]`.
+3. Client reads Clerk's authorization-server metadata, registers itself (dynamic client registration), runs authorization code + PKCE, the user signs in and consents.
+4. Client calls `/api/mcp` with the access token. `mcp_server/auth.py` accepts:
+   - **JWT access tokens** (`typ: at+jwt`), verified with the same JWKS as the web app, issuer pinned. Web-app *session* tokens (`typ: JWT`) are rejected.
+   - **Opaque access tokens**, verified via Clerk Backend API `POST /oauth_applications/access_tokens/verify` (needs `CLERK_SECRET_KEY`), cached 60 s per instance.
+   - **Audience**: an `aud` claim must equal the public resource URL (`https://<domain>/api/mcp`). Tokens without `aud` are accepted unless `MCP_REQUIRE_AUDIENCE=true`.
+5. The token's `sub` (Clerk user id) is the `user_id` for every tool.
+
+`scopes_supported` is `profile email` on purpose (found while debugging the first MCP version in June 2026): Clerk rejected `openid` for dynamically registered clients, and an empty list makes clients fall back to Clerk's list (which contains `openid`) → `invalid_scope`.
+
+`/.well-known/oauth-authorization-server` relays Clerk's metadata (cached 1 h) for older clients that look for it on the MCP origin. `vercel.json` routes both `/.well-known/oauth-*` paths to the backend; everything else under `/.well-known` stays with the frontend.
+
+### Tools
+
+| Tool | Kind | Notes |
+| --- | --- | --- |
+| `get_overview` | read | Today, this week, week objectives, overdue, deadlines (14 days), month/quarter/year plans, projects. Optional `today` = user's local date. |
+| `list_tasks` | read | Date range (max 800 days), filters `level`, `status`, `project`. |
+| `search_tasks` | read | Case-insensitive in text and description (`ILIKE`, `%`/`_` escaped). |
+| `list_projects`, `list_trash`, `export_markdown` | read | |
+| `create_task` | write | `level` = day / week / month / quarter / year; date anchored automatically (Monday, 1st, quarter start, 1 Jan); appended at the end of its cell; project by id or exact name; priority, deadline, description, repetition. |
+| `update_task` | write | Omitted = unchanged; `clear=[project, deadline, description, repeat, repeat_until]` removes values. Moving date/level appends at the end of the target cell. A repeating task must clear `repeat` before leaving the day level. |
+| `complete_task` | write | Completing a repeating task returns `next_occurrence`; reopening removes it again. |
+| `delete_task` / `restore_task` | write | Trash, same as the web app. |
+| `run_rollover` | write | Same as `POST /api/rollover`. |
+| `create_project`, `update_project`, `delete_project` | write | Colors: grey, red, amber, green, blue, purple. |
+
+Not exposed on purpose: account deletion, permanent trash deletion, the legacy `weekly_objectives` table (the UI shows week objectives as tasks with `is_weekly_objective`).
+
+### Setup (once)
+
+1. Clerk Dashboard → **OAuth applications → Settings**: enable **Dynamic client registration**. Keep the consent screen on.
+2. Clerk access-token format: **JWT** is recommended (verified locally, no extra secret). For opaque tokens set `CLERK_SECRET_KEY` on the backend service.
+3. Optional hardening: enable **Include audience** in Clerk, deploy, then set `MCP_REQUIRE_AUDIENCE=true`.
+4. Optional: `MCP_PUBLIC_URL=https://<production-domain>` on the backend if the URL derived from `X-Forwarded-Host` is not the public one (e.g. several domains).
+5. Verify: `curl -i -X POST https://<domain>/api/mcp` → `401` with `resource_metadata`; `curl https://<domain>/.well-known/oauth-protected-resource/api/mcp` → JSON; then add the connector in Claude.
+
+### Local test
+
+Start the backend (uvicorn, see "Backend"), then:
+
+```bash
+npx @modelcontextprotocol/inspector   # transport Streamable HTTP, URL http://localhost:8000/api/mcp
+```
+
+The inspector runs the OAuth flow against the Clerk dev instance from `CLERK_JWKS_URL`.
+
 ## Tests
 
-Backend (pytest, in-memory fake of the Supabase client, no credentials needed):
+Backend (pytest, in-memory fake of the Supabase client, no credentials needed). The MCP tests (`tests/test_mcp_*.py`) cover token verification (JWT + opaque), the HTTP/OAuth discovery surface, every tool, and full round trips with the official MCP client over ASGI in both protocol generations:
 
 ```bash
 cd backend
@@ -157,3 +229,4 @@ npm test
 4. Do not set `NEXT_PUBLIC_API_URL` in Vercel unless a non-default API path is intentionally required.
 5. Deploy without a `crons` configuration.
 6. Verify `/api/health`, sign-in, task CRUD, trash restore/delete, rollover, export, settings, and account deletion.
+7. MCP: Clerk dynamic client registration enabled (see "MCP Server → Setup"), `POST /api/mcp` without token returns `401`, `/.well-known/oauth-protected-resource/api/mcp` returns JSON, Settings shows "MCP server online".

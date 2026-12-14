@@ -6,6 +6,7 @@ import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from routers import tasks, objectives, trash, rollover, export, account, settings, projects
+import mcp_server.http as mcp_http
 
 app = FastAPI(
     title="TodoMap API",
@@ -36,6 +37,10 @@ app.include_router(export.router, prefix="/api")
 app.include_router(account.router, prefix="/api")
 app.include_router(settings.router, prefix="/api")
 app.include_router(projects.router, prefix="/api")
+
+# MCP server for AI clients at /api/mcp, plus its OAuth discovery documents
+# under /.well-known/ (see mcp_server/http.py).
+mcp_http.register(app)
 
 
 @app.get("/api/health")

@@ -23,7 +23,9 @@ def db(monkeypatch) -> FakeDB:
     # Routers bind `get_db` by name at import time, so patch each module.
     from routers import account, export, objectives, projects, rollover, settings, tasks, trash
 
-    for module in (account, export, objectives, projects, rollover, settings, tasks, trash):
+    from mcp_server import tools as mcp_tools
+
+    for module in (account, export, objectives, projects, rollover, settings, tasks, trash, mcp_tools):
         monkeypatch.setattr(module, "get_db", lambda: fake)
     return fake
 
@@ -44,3 +46,24 @@ def client(db):
 
 def as_user(user: str) -> dict:
     return {"X-Test-User": user}
+
+
+
+def mcp_call(tool, user: str = USER_ID, **kwargs):
+    """Run an MCP tool function as `user`, with the auth context the tools
+    read (mcp_server.http sets it the same way for a verified token)."""
+    import asyncio
+
+    from mcp.server.auth.middleware.auth_context import auth_context_var
+    from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
+    from mcp.server.auth.provider import AccessToken
+
+    async def run():
+        access = AccessToken(token=f"tok-{user}", client_id="test-client", subject=user, scopes=[])
+        token = auth_context_var.set(AuthenticatedUser(access))
+        try:
+            return await tool(**kwargs)
+        finally:
+            auth_context_var.reset(token)
+
+    return asyncio.run(run())

@@ -5,6 +5,7 @@ import { useClerk, useUser, useAuth } from "@clerk/nextjs";
 import { api } from "@/lib/api";
 import { useI18n } from "@/lib/i18n";
 import ProjectsSettings from "./ProjectsSettings";
+import McpServerInfo from "./McpServerInfo";
 
 function IconBack() {
   return (
@@ -83,6 +84,8 @@ export default function SettingsView({
         )}
 
         <ProjectsSettings />
+
+        <McpServerInfo />
 
         <section className="tab-card">
           <div className="tab-card-title">{t.account}</div>
